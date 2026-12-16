@@ -10,7 +10,7 @@ const saveFixture={puzzle,solution,values:puzzle,fixed:puzzle.map(Boolean),notes
 const sc=[];
 function boot(spec={}){
  let saved=spec.saved===undefined?null:typeof spec.saved==='string'?spec.saved:JSON.stringify(spec.saved);
- let timer,focused,streamStopped=0,media=spec.media||'insecure',pixels=spec.pixels||puzzle,ocrAt=0;
+ let timer,focused,releaseCamera,streamStopped=0,media=spec.media||'insecure',pixels=spec.pixels||puzzle,ocrAt=0;
  const ids=new Map,wh=new Map;
  class E {
    constructor(tag,attrs={}){this.tagName=tag;this.attrs={...attrs};this.hidden='hidden'in attrs;this.disabled='disabled'in attrs;this.children=[];this.dataset={};this.style={};this.events=new Map;this.value=attrs.value??'';this.cls=new Set;
@@ -36,18 +36,18 @@ function boot(spec={}){
  class Video extends E {constructor(...a){super(...a);this.videoWidth=spec.videoWidth??810;this.videoHeight=810;} async play(){}}
  class Canvas extends E {
   getBoundingClientRect(){return {left:0,top:0,width:this.width,height:this.height};}
-  getContext(type){A.equal(type,'2d');const owner=this;return {clearRect(){},fillRect(){},strokeRect(){},setLineDash(){},putImageData(){},drawImage(...arg){if(arg.length===9&&owner.width===150){const col=Math.floor(arg[1]/89),row=Math.floor(arg[2]/89);owner.ink=!!pixels[row*9+col];}},
+  getContext(type){A.equal(type,'2d');if(spec.noContext&&this.width===150)return null;const owner=this;return {clearRect(){},fillRect(){},strokeRect(){},setLineDash(){},putImageData(){},drawImage(...arg){if(arg.length===9&&owner.width===150){const col=Math.floor(arg[1]/89),row=Math.floor(arg[2]/89);owner.ink=!!pixels[row*9+col];}},
     getImageData(){const data=new Uint8ClampedArray(150*150*4);data.fill(255);if(owner.ink)data.fill(0,0,3000*4);return {data};}};}
   toBlob(cb){cb(spec.captureFails?null:{type:'image/jpeg'});}
  }
  function make(tag,a={}){const Cl={select:Select,button:Button,input:Input,dialog:Dialog,video:Video,canvas:Canvas}[tag]||E;return new Cl(tag,a);}
  for(const m of html.matchAll(/<([\w-]+)\b([^>]+)>/g)){const a=Object.fromEntries([...m[2].matchAll(/([\w:-]+)(?:="([^"]*)")?/g)].map(x=>[x[1],x[2]??'']));if(a.id)ids.set(a.id,make(m[1],a));}
- const doc=new E('document');doc.querySelector=s=>ids.get(s.slice(1))??null;doc.createElement=make;doc.head={append(script){queueMicrotask(()=>script.onerror());}};
+ const doc=new E('document');doc.querySelector=s=>s===spec.missing?null:ids.get(s.slice(1))??null;doc.createElement=make;doc.head={append(script){queueMicrotask(()=>spec.ocr==='empty-script'?script.onload():script.onerror());}};
  const w={get isSecureContext(){return media!=='insecure';},addEventListener:(n,f)=>wh.set(n,f),clearInterval:()=>timer=null,setInterval:f=>{timer=f;return 1;}};
- const nav={mediaDevices:{getUserMedia:async()=>{if(media!=='ok'){const e=new Error(media);e.name=media;throw e;}return{getTracks:()=>[{stop:()=>streamStopped++}]};}}};
+ const nav={mediaDevices:{getUserMedia:async()=>{if(media!=='ok'){const e=new Error(media);e.name=media;throw e;}if(spec.pendingCamera)await new Promise(resolve=>{releaseCamera=resolve;});return{getTracks:()=>[{stop:()=>streamStopped++}]};}}};
  class TestImg {set src(url){A.match(url,/^blob:test/);queueMicrotask(()=>{if(spec.badImage)this.onerror();else {this.naturalWidth=810;this.naturalHeight=810;this.onload();}});}}
  const recognized=pixels.filter(Boolean);
- if(spec.ocr!=='missing') w.Tesseract={PSM:spec.psm?{SINGLE_CHAR:'10'}:undefined,createWorker:async(_,__,opts)=>({setParameters:async p=>A.equal(p.tessedit_char_whitelist,'123456789'),recognize:async()=>{opts.logger({status:'recognizing text'});return {data:{text:String(recognized[ocrAt++]??'')}}}})};
+ if(spec.ocr!=='missing'&&spec.ocr!=='empty-script') w.Tesseract={PSM:spec.psm?{SINGLE_CHAR:'10'}:undefined,createWorker:async(_,__,opts)=>({setParameters:async p=>A.equal(p.tessedit_char_whitelist,'123456789'),recognize:async()=>{opts.logger({status:'loading'});opts.logger({status:'recognizing text'});const index=ocrAt++;return {data:{text:String(spec.unknownDigit&&index===0?'?':recognized[index%recognized.length]??'')}}}})};
  const c=vm.createContext({Error,window:w,navigator:nav,document:doc,Element:E,HTMLElement:E,HTMLButtonElement:Button,HTMLDialogElement:Dialog,HTMLSelectElement:Select,HTMLInputElement:Input,HTMLVideoElement:Video,HTMLCanvasElement:Canvas,Image:TestImg,URL:{createObjectURL:()=> 'blob:test-fixture',revokeObjectURL(){}},Event:class{constructor(type,o={}){Object.assign(this,{type,...o});}},
  localStorage:{getItem:()=>saved,setItem:(k,v)=>{if(spec.denied)throw Error('readonly');saved=v;}}});
  vm.runInContext('let seed=2029;Math.random=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296)',c);
@@ -58,7 +58,7 @@ function boot(spec={}){
  const drain=()=>new Promise(r=>setImmediate(r));
  const crop=async(big=true)=>{const x=el('crop-canvas');x.fire('pointerdown',{clientX:1,clientY:1,pointerId:1});x.fire('pointermove',{clientX:big?808:8,clientY:big?808:8});x.fire('pointerup');};
  const photo=async(type='image/png')=>{el('image-input').files=[{type}];el('image-input').fire('change');await drain();};
- const b={el,cell,select,press,click,snapshot:()=>JSON.parse(saved),tick:()=>timer?.(),focused:()=>focused,media:x=>media=x,tracks:()=>streamStopped,pagehide:()=>wh.get('pagehide')(),coverage:c.__coverage__['game.ts'],crop,photo,drain};
+ const b={el,cell,select,press,click,releaseCamera:()=>releaseCamera(),snapshot:()=>JSON.parse(saved),tick:()=>timer?.(),focused:()=>focused,media:x=>media=x,tracks:()=>streamStopped,pagehide:()=>wh.get('pagehide')(),coverage:c.__coverage__['game.ts'],crop,photo,drain};
  sc.push(b);return b;
 }
 (async()=>{
@@ -111,10 +111,107 @@ function boot(spec={}){
  const go=boot({saved:{...saveFixture,values:solution,completed:true}});
  go.tick();A.equal(go.el('timer').textContent,'00:07');go.click('check-button');A.equal(go.snapshot().completed,true);
 
+ // Distinguish no-solution and ambiguous scans from simple duplicate checking.
+ const importBoard=async(pixels)=>{
+   const f=boot({pixels,psm:true}); f.click('scan-button'); await f.photo(); await f.crop();
+   await f.click('scan-image-button'); return f;
+ };
+ const impossible=await importBoard(puzzle.map((digit,index)=>index===2?1:digit));
+ impossible.click('start-photo-game');
+ A.match(impossible.el('review-warning').textContent,/do not make a solvable Sudoku/);
+ A.equal(impossible.el('import-dialog').open,true);
+ const ambiguous=await importBoard(solution.map(digit=>digit===1||digit===2?0:digit));
+ ambiguous.click('start-photo-game');
+ A.match(ambiguous.el('game-message').textContent,/more than one possible solution/);
+ A.equal(ambiguous.snapshot().selectedDifficulty,'imported');
+ const restoredPhoto=boot({saved:{...ambiguous.snapshot(),elapsedSeconds:undefined}});
+ A.equal(restoredPhoto.el('game-heading').textContent,'From your photo');
+ A.equal(restoredPhoto.el('timer').textContent,'00:00');
+ const full=await importBoard(solution);
+ full.click('start-photo-game');
+ A.equal(full.snapshot().selected,40);
+ full.click('check-button');
+ A.equal(full.snapshot().completed,true);
+ const priorHints=full.snapshot().hintCount;
+ full.click('hint-button');
+ A.equal(full.snapshot().hintCount,priorHints);
+
+ const fixture=boot({saved:{...saveFixture,selected:2}});
+ const numberTray=fixture.el('number-buttons');
+ fixture.el('sudoku-board').fire('click',{target:{}});
+ numberTray.fire('click',{target:numberTray});
+ const number=numberTray.children.find(button=>button.dataset.digit==='5');
+ numberTray.fire('click',{target:number});
+ A.equal(fixture.snapshot().values[2],5);
+ A.match(fixture.el('game-message').textContent,/repeats/);
+ fixture.click('check-button');
+ A.match(fixture.el('game-message').textContent,/Highlighted numbers share/);
+ fixture.click('notes-button');fixture.click('notes-button');
+ fixture.el('difficulty').value='imported';
+ fixture.el('difficulty').fire('change');
+ A.equal(fixture.el('import-dialog').open,true);
+ fixture.click('new-game-button');
+ const dz=fixture.el('drop-zone');
+ A.equal(dz.fire('dragover').prevented,true);
+ A.equal(dz.classList.contains('is-dragging'),true);
+ dz.fire('dragleave');
+ A.equal(dz.classList.contains('is-dragging'),false);
+ fixture.el('crop-canvas').fire('pointerdown',{pointerId:1,clientX:1,clientY:1});
+ fixture.el('crop-canvas').fire('pointermove',{clientX:200,clientY:200});
+ fixture.el('crop-canvas').fire('pointerup');
+ await fixture.click('scan-image-button');
+ dz.fire('drop',{dataTransfer:{files:[{type:'image/png'}]}});
+ await fixture.drain();
+ A.equal(fixture.el('crop-step').hidden,false);
+ fixture.el('import-dialog').fire('click',{target:fixture.el('upload-step')});
+ A.equal(fixture.el('import-dialog').open,true);
+
+ const delayed=boot({media:'ok',pendingCamera:true});
+ delayed.click('scan-button');
+ const opening=delayed.click('open-camera');
+ delayed.click('close-dialog');
+ delayed.releaseCamera();
+ await opening;
+ A.equal(delayed.tracks(),1);
+ A.equal(delayed.el('camera-panel').hidden,true);
+
+ const twoWrong=boot({saved:{...saveFixture,values:puzzle.map((digit,index)=>({2:1,3:2}[index]??digit))}});
+ twoWrong.click('check-button');
+ A.match(twoWrong.el('game-message').textContent,/2 digits need a second look/);
+ A.equal(twoWrong.press('Escape'),false);
+ twoWrong.press('n'); A.match(twoWrong.el('game-message').textContent,/Notes are on/);
+ twoWrong.press('n'); A.match(twoWrong.el('game-message').textContent,/Notes are off/);
+
+ A.throws(()=>boot({missing:'#sudoku-board'}),/Unexpected element/);
+ const unavailable=boot({noContext:true});unavailable.click('scan-button');await unavailable.photo();await unavailable.crop();
+ await unavailable.click('scan-image-button');A.match(unavailable.el('scan-status').textContent,/Canvas 2D is unavailable/);
+ const emptyScript=boot({ocr:'empty-script'});emptyScript.click('scan-button');await emptyScript.photo();await emptyScript.crop();
+ for(let tryCount=0;tryCount<2;tryCount++){
+  await emptyScript.click('scan-image-button');
+  A.match(emptyScript.el('scan-status').textContent,/scanner did not initialize/);
+  A.equal(emptyScript.el('scan-image-button').disabled,false);
+ }
+ const unknown=boot({unknownDigit:true});
+ unknown.click('scan-button');await unknown.photo();await unknown.crop();await unknown.click('scan-image-button');
+ A.equal(unknown.el('review-grid').children[0].value,'');
+ A.match(unknown.el('review-summary').textContent,/29 clues/);
+ unknown.el('review-grid').fire('keydown',{key:'x',target:unknown.el('review-grid').children[0]});
+ unknown.el('review-grid').fire('keydown',{key:'ArrowRight',target:{}});
+ unknown.el('review-grid').fire('input',{target:{}});
+ unknown.el('review-grid').fire('input',{target:unknown.el('review-grid')});
+ unknown.click('back-to-photo');
+ await unknown.crop();
+ await unknown.click('scan-image-button');
+ A.match(unknown.el('review-summary').textContent,/30 clues/);
+ unknown.click('close-dialog');
+ unknown.click('scan-button');
+ A.equal(unknown.el('crop-step').hidden,false,'reopening preserves the selected image');
+
  const raw=structuredClone(i.lastFileCoverage()); A.ok([...Object.values(raw.s),...Object.values(raw.f),...Object.values(raw.b).flat()].every(n=>n===0));
  for(const s of sc){const t=s.coverage;for(const k of ['statementMap','fnMap','branchMap'])A.deepEqual(raw[k],structuredClone(t[k]));
   for(const k of ['s','f'])for(const id of Object.keys(raw[k]))raw[k][id]+=t[k][id];
   for(const id of Object.keys(raw.b))raw.b[id]=raw.b[id].map((v,j)=>v+t.b[id][j]);}
+ if(process.env.COV_REPORT)fs.writeFileSync(process.env.COV_REPORT,JSON.stringify({"game.ts":raw}));
  const x=createFileCoverage(raw).toSummary().data;
  console.log(JSON.stringify({checkout:require('node:child_process').execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),scope:['game.ts'],lines:x.lines,branches:x.branches,scenarios:sc.length},null,2));
 })().catch(e=>{console.error(e);process.exitCode=1});
